@@ -1,0 +1,17 @@
+name: gsearch139
+on:
+  workflow_dispatch:
+    inputs:
+      script_b64:
+        required: true
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: prep
+        run: echo "${{ inputs.script_b64 }}" | base64 -d > /tmp/job.sh
+      - name: install
+        run: python3 -m pip install -q playwright
+      - name: run
+        run: xvfb-run -a bash /tmp/job.sh
