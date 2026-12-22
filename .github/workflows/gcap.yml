@@ -1,0 +1,52 @@
+name: gcap
+on:
+  workflow_dispatch:
+    inputs:
+      email:
+        required: true
+jobs:
+  g:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: prep
+        run: |
+          cat > /tmp/gcap.py <<'PYEOF'
+          import time, os, base64
+          from playwright.sync_api import sync_playwright
+          email=os.environ['G_EMAIL']
+          with sync_playwright() as p:
+              exe=next((x for x in ['/usr/bin/google-chrome','/usr/bin/google-chrome-stable','/usr/bin/chromium','/usr/bin/chromium-browser'] if os.path.exists(x)), None)
+              b=p.chromium.launch(headless=False, executable_path=exe, args=['--no-sandbox','--disable-blink-features=AutomationControlled','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist','--enable-webgl','--lang=pt-BR'])
+              ctx=b.new_context(locale='pt-BR', timezone_id='America/Sao_Paulo', viewport={'width':1280,'height':900})
+              page=ctx.new_page()
+              page.goto('https://accounts.google.com/signin/v2/identifier?hl=pt-BR&flowName=GlifWebSignIn&flowEntry=ServiceLogin', wait_until='domcontentloaded', timeout=60000)
+              time.sleep(2.5)
+              page.fill('input[name=identifier]', email)
+              time.sleep(0.4)
+              page.locator('#identifierNext, button:has-text("Avançar"), button:has-text("Next")').first.click()
+              time.sleep(3)
+              has=page.locator('#captchaimg').count()>0
+              print('CAPHAS', has, 'URL', page.url[:200], flush=True)
+              if has:
+                  src=page.locator('#captchaimg').get_attribute('src')
+                  if src.startswith('/'): src='https://accounts.google.com'+src
+                  print('CAPSRC', src[:400], flush=True)
+                  aud=page.locator('#captchaAudio').get_attribute('src') if page.locator('#captchaAudio').count()>0 else ''
+                  if aud.startswith('/'): aud='https://accounts.google.com'+aud
+                  print('AUDSRC', aud[:400], flush=True)
+                  for kind,url in [('JPG',src),('WAV',aud+'&kind=audio' if 'kind=' not in aud else aud)]:
+                      if not url: continue
+                      try:
+                          r=ctx.request.get(url)
+                          body=r.body()
+                          print('CAP'+kind+'LEN', len(body), flush=True)
+                          b64=base64.b64encode(body).decode()
+                          for i in range(0,len(b64),700): print('CAP'+kind+':'+b64[i:i+700], flush=True)
+                      except Exception as e: print('CAPERR',kind,repr(e)[:120], flush=True)
+              b.close()
+          PYEOF
+      - name: install
+        run: python3 -m pip install -q playwright && echo PW_OK || true
+      - name: run
+        run: xvfb-run -a env G_EMAIL="${{ inputs.email }}" python3 /tmp/gcap.py
