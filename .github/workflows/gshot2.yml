@@ -1,0 +1,52 @@
+name: gshot2
+on:
+  workflow_dispatch:
+    inputs:
+      email:
+        required: true
+      url:
+        required: true
+      mob:
+        required: true
+jobs:
+  g:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: prep
+        run: |
+          cat > /tmp/gshot2.py <<'PYEOF'
+          import time, os, base64
+          from playwright.sync_api import sync_playwright
+          email=os.environ['G_EMAIL']; url=os.environ['G_URL']; mob=os.environ.get('G_MOB','0')=='1'
+          with sync_playwright() as p:
+              exe=next((x for x in ['/usr/bin/google-chrome','/usr/bin/google-chrome-stable','/usr/bin/chromium','/usr/bin/chromium-browser'] if os.path.exists(x)), None)
+              b=p.chromium.launch(headless=False, executable_path=exe, args=['--no-sandbox','--disable-blink-features=AutomationControlled','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist','--enable-webgl','--lang=pt-BR'])
+              if mob:
+                  ctx=b.new_context(locale='pt-BR', timezone_id='America/Sao_Paulo', user_agent='Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36', is_mobile=True, has_touch=True, viewport={'width':412,'height':915})
+              else:
+                  ctx=b.new_context(locale='pt-BR', timezone_id='America/Sao_Paulo', viewport={'width':1280,'height':900})
+              page=ctx.new_page()
+              page.goto(url, wait_until='domcontentloaded', timeout=60000)
+              time.sleep(4)
+              print('A_URL', page.url[:300], flush=True)
+              print('A_TEXT', page.inner_text('body')[:500].replace('\n',' / '), flush=True)
+              try:
+                  if page.locator('input[type=email], input[name=identifier], input[type=text]').count()>0 and 'accounts.google.com' in page.url:
+                      page.locator('input[type=email], input[name=identifier], input[type=text]').first.fill(email)
+                      time.sleep(0.5)
+                      page.locator('#identifierNext, button:has-text("Avançar"), button:has-text("Next")').first.click()
+                      time.sleep(4)
+                      print('B_URL', page.url[:300], flush=True)
+                      print('B_TEXT', page.inner_text('body')[:600].replace('\n',' / '), flush=True)
+              except Exception as e: print('FILLERR', repr(e)[:120], flush=True)
+              try:
+                  png=page.screenshot(full_page=False); b64=base64.b64encode(png).decode(); print('SHOTLEN',len(b64),flush=True)
+                  for i in range(0,len(b64),700): print('SHOT:'+b64[i:i+700], flush=True)
+              except Exception as e: print('SHOTERR', repr(e)[:120], flush=True)
+              b.close()
+          PYEOF
+      - name: install
+        run: python3 -m pip install -q playwright && echo PW_OK || true
+      - name: run
+        run: xvfb-run -a env G_EMAIL="${{ inputs.email }}" G_URL="${{ inputs.url }}" G_MOB="${{ inputs.mob }}" python3 /tmp/gshot2.py
