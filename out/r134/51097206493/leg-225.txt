@@ -1,0 +1,2 @@
+LEG 225 ERR Error('Page.goto: Navigation to "https://auth.hostinger.com/login" is interrupted by another navigation to "https://auth.hostinger.com/login"\nCall log:\n  - na
+DONE 225
