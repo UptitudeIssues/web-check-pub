@@ -1,0 +1,60 @@
+name: gshot
+on:
+  workflow_dispatch:
+    inputs:
+      email:
+        required: true
+jobs:
+  g:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: prep
+        run: |
+          cat > /tmp/gshot.py <<'PYEOF'
+          import time, os, base64
+          from playwright.sync_api import sync_playwright
+          email=os.environ['G_EMAIL']
+          with sync_playwright() as p:
+              exe=next((x for x in ['/usr/bin/google-chrome','/usr/bin/google-chrome-stable','/usr/bin/chromium','/usr/bin/chromium-browser'] if os.path.exists(x)), None)
+              b=p.chromium.launch(headless=False, executable_path=exe, args=['--no-sandbox','--disable-blink-features=AutomationControlled','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist','--enable-webgl','--lang=pt-BR'])
+              ctx=b.new_context(locale='pt-BR', timezone_id='America/Sao_Paulo', viewport={'width':1280,'height':900})
+              page=ctx.new_page()
+              page.goto('https://accounts.google.com/signin/v2/identifier?hl=pt-BR&flowName=GlifWebSignIn&flowEntry=ServiceLogin', wait_until='domcontentloaded', timeout=60000)
+              time.sleep(2.5)
+              page.fill('input[name=identifier]', email)
+              time.sleep(0.4)
+              page.locator('#identifierNext, button:has-text("Avançar"), button:has-text("Next")').first.click()
+              for _ in range(24):
+                  time.sleep(0.5)
+                  if page.locator('input[name=password], input[type=password]').count()>0: break
+              time.sleep(1.5)
+              try:
+                  txt=page.inner_text('body')[:800].replace('\n',' / ')
+              except Exception: txt=''
+              print('PAGE_URL', page.url[:250], flush=True)
+              print('PAGE_TEXT', txt, flush=True)
+              try:
+                  imgs=page.locator('img').evaluate_all("els => els.map(e => ({src:(e.src||'').slice(0,300), w:e.naturalWidth, h:e.naturalHeight}))")
+                  for im in imgs: print('IMG', im, flush=True)
+              except Exception as e: print('IMGERR', repr(e)[:100], flush=True)
+              try:
+                  ifr=page.locator('iframe').evaluate_all("els => els.map(e => ({src:(e.src||'').slice(0,300), title:e.title}))")
+                  for f in ifr: print('IFRAME', f, flush=True)
+              except Exception as e: print('IFRERR', repr(e)[:100], flush=True)
+              try:
+                  caps=page.locator('[id*=captcha], [class*=captcha], [id*=Captcha], [class*=Captcha]').evaluate_all("els => els.slice(0,8).map(e => (e.outerHTML||'').slice(0,500))")
+                  for c in caps: print('CAPEL', c, flush=True)
+              except Exception as e: print('CAPERR', repr(e)[:100], flush=True)
+              try:
+                  png=page.screenshot(full_page=False)
+                  b64=base64.b64encode(png).decode()
+                  print('SHOTLEN', len(b64), flush=True)
+                  for i in range(0,len(b64),700): print('SHOT:'+b64[i:i+700], flush=True)
+              except Exception as e: print('SHOTERR', repr(e)[:100], flush=True)
+              b.close()
+          PYEOF
+      - name: install
+        run: python3 -m pip install -q playwright && echo PW_OK || true
+      - name: run
+        run: xvfb-run -a env G_EMAIL="${{ inputs.email }}" python3 /tmp/gshot.py
