@@ -1,0 +1,17 @@
+name: search139
+on:
+  workflow_dispatch:
+    inputs:
+      script_b64:
+        required: true
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: run
+        env:
+          B64: ${{ inputs.script_b64 }}
+        run: |
+          echo "$B64" | base64 -d > /tmp/job.sh
+          bash /tmp/job.sh
