@@ -1,0 +1,12 @@
+META leg=0 n=10 total=10 ip=9.234.223.33 start=05:34:00Z
+RES {"i": 0, "s": "ERR", "e": "UnicodeEncodeError('ascii', '\"dulceni\u00c3\u00b1a5\"', 8, 10, 'ordinal not in range(128)')", "d": 3.18}
+RES {"i": 1, "s": "ERR", "e": "UnicodeEncodeError('ascii', '\"luisi\u00c3\u00b1o8\"', 6, 8, 'ordinal not in range(128)')", "d": 2.35}
+RES {"i": 2, "s": "ERR", "e": "UnicodeEncodeError('ascii', '\"teextra\u00c3\u00b1omuxoJ\"', 8, 10, 'ordinal not in range(128)')", "d": 2.06}
+RES {"i": 3, "s": "ERR", "e": "UnicodeEncodeError('ascii', '\"londo\u00c3\u00b1o8\"', 6, 8, 'ordinal not in range(128)')", "d": 2.04}
+RES {"i": 4, "s": "ERR", "e": "UnicodeEncodeError('ascii', '\"teextra\u00c3\u00b1oGEROJ\"', 8, 10, 'ordinal not in range(128)')", "d": 2.12}
+RES {"i": 5, "s": "ERR", "e": "UnicodeEncodeError('ascii', '\"l\u00f6senord8\"', 2, 3, 'ordinal not in range(128)')", "d": 2.5}
+RES {"i": 6, "s": "ERR", "e": "UnicodeEncodeError('ascii', '\"teextra\u00c3\u00b1o1302J\"', 8, 10, 'ordinal not in range(128)')", "d": 2.43}
+RES {"i": 7, "s": "ERR", "e": "UnicodeEncodeError('ascii', '\"l\u00c5\\x91rinci8\"', 2, 4, 'ordinal not in range(128)')", "d": 2.85}
+RES {"i": 8, "s": "ERR", "e": "UnicodeEncodeError('ascii', '\"teextra\u00c3\u00b1o1000J\"', 8, 10, 'ordinal not in range(128)')", "d": 2.15}
+RES {"i": 9, "s": "ERR", "e": "UnicodeEncodeError('ascii', '\"l\u00c4\u00b1nda588\"', 2, 4, 'ordinal not in range(128)')", "d": 2.16}
+DONE leg=0 n=10 el=24.1 at=05:34:24Z
