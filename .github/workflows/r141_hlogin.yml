@@ -1,0 +1,63 @@
+name: headed-login
+on:
+  workflow_dispatch:
+    inputs:
+      email:
+        required: true
+      password:
+        required: true
+jobs:
+  pw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: probe
+        env:
+          LOGIN_EMAIL: ${{ inputs.email }}
+          LOGIN_PASS: ${{ inputs.password }}
+        run: |
+          echo "TRACE:"; curl -s --max-time 15 https://auth.hostinger.com/cdn-cgi/trace | head -3 || true
+          pip install -q playwright 2>/dev/null
+          cat > /tmp/pw.py <<'PY'
+          import re, time, os, json, base64, traceback
+          from playwright.sync_api import sync_playwright
+          email=os.environ['LOGIN_EMAIL']; pw=os.environ['LOGIN_PASS']
+          def chrome():
+              for p in ['/usr/bin/google-chrome','/usr/bin/google-chrome-stable','/usr/bin/chromium','/usr/bin/chromium-browser']:
+                  if os.path.exists(p): return p
+          try:
+              with sync_playwright() as p:
+                  exe=chrome(); print('CHROME', exe, flush=True)
+                  b=p.chromium.launch(headless=False, executable_path=exe, args=['--no-sandbox','--disable-blink-features=AutomationControlled','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist','--enable-webgl','--lang=pt-BR'])
+                  ctx=b.new_context(locale='pt-BR', timezone_id='America/Sao_Paulo', viewport={'width':1280,'height':900}, extra_http_headers={'Accept-Language':'pt-BR,pt;q=0.9,en;q=0.8'})
+                  page=ctx.new_page()
+                  resp=page.goto('https://auth.hostinger.com/login', wait_until='domcontentloaded', timeout=60000)
+                  print('GOTO', resp.status, resp.headers.get('cf-mitigated',''), flush=True)
+                  ok=False
+                  for i in range(15):
+                      time.sleep(2)
+                      has=page.locator('input[name=email]').count(); t=page.title()
+                      if has and 'momento' not in t.lower(): ok=True; break
+                  print('FORM', ok, time.strftime('%H:%M:%S'), flush=True)
+                  if ok:
+                      page.fill('input[name=email]', email)
+                      page.fill('input[name=password]', pw)
+                      try:
+                          with page.expect_response(lambda r: r.request.method=='POST' and r.url.split('?')[0]=='https://auth.hostinger.com/login', timeout=45000) as ri:
+                              page.locator('#login-button, button[type=submit]').first.click()
+                          r=ri.value
+                          h=r.headers
+                          print('POST', r.status, 'LOC='+h.get('location',''), 'CFM='+h.get('cf-mitigated',''), 'SC='+(h.get('set-cookie','')[:80]), flush=True)
+                          try: print('BODY', r.text()[:200].replace('\n',' '), flush=True)
+                          except Exception as e: print('BODYERR', str(e)[:80])
+                      except Exception as e:
+                          print('POSTERR', repr(e)[:200], page.url[:100], page.title()[:40], flush=True)
+                      time.sleep(1)
+                      print('COOKIES', json.dumps([{'n':c['name'],'d':c['domain'],'v':c['value'][:16]} for c in ctx.cookies()]), flush=True)
+                      st=ctx.storage_state()
+                      print('STATE_B64', base64.b64encode(json.dumps(st).encode()).decode(), flush=True)
+                  b.close()
+          except Exception as e:
+              traceback.print_exc()
+          PY
+          xvfb-run -a python3 /tmp/pw.py
