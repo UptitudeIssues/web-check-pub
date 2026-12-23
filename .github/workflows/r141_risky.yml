@@ -1,0 +1,71 @@
+name: risky-dump
+on:
+  workflow_dispatch:
+    inputs:
+      email:
+        required: true
+      password:
+        required: true
+jobs:
+  pw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: probe
+        env:
+          LOGIN_EMAIL: ${{ inputs.email }}
+          LOGIN_PASS: ${{ inputs.password }}
+        run: |
+          echo "TRACE:"; curl -s --max-time 15 https://auth.hostinger.com/cdn-cgi/trace | head -3 || true
+          pip install -q playwright 2>/dev/null
+          cat > /tmp/pw.py <<'PY'
+          import re, time, os, json, base64, traceback
+          from playwright.sync_api import sync_playwright
+          email=os.environ['LOGIN_EMAIL']; pw=os.environ['LOGIN_PASS']
+          def chrome():
+              for p in ['/usr/bin/google-chrome','/usr/bin/google-chrome-stable','/usr/bin/chromium','/usr/bin/chromium-browser']:
+                  if os.path.exists(p): return p
+          try:
+              with sync_playwright() as p:
+                  exe=chrome(); print('CHROME', exe, flush=True)
+                  b=p.chromium.launch(headless=False, executable_path=exe, args=['--no-sandbox','--disable-blink-features=AutomationControlled','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist','--enable-webgl','--lang=pt-BR'])
+                  ctx=b.new_context(locale='pt-BR', timezone_id='America/Sao_Paulo', viewport={'width':1280,'height':900}, extra_http_headers={'Accept-Language':'pt-BR,pt;q=0.9,en;q=0.8'})
+                  page=ctx.new_page()
+                  resp=page.goto('https://auth.hostinger.com/login', wait_until='domcontentloaded', timeout=60000)
+                  print('GOTO', resp.status, resp.headers.get('cf-mitigated',''), flush=True)
+                  ok=False
+                  for i in range(15):
+                      time.sleep(2)
+                      has=page.locator('input[name=email]').count(); t=page.title()
+                      if has and 'momento' not in t.lower(): ok=True; break
+                  print('FORM', ok, time.strftime('%H:%M:%S'), flush=True)
+                  if ok:
+                      page.fill('input[name=email]', email)
+                      page.fill('input[name=password]', pw)
+                      with page.expect_response(lambda r: r.request.method=='POST' and r.url.split('?')[0]=='https://auth.hostinger.com/login', timeout=45000) as ri:
+                          page.locator('#login-button, button[type=submit]').first.click()
+                      r=ri.value
+                      loc=r.headers.get('location','')
+                      print('POST', r.status, 'LOC='+loc, flush=True)
+                      if 'risky-login' in loc:
+                          page.goto(loc, wait_until='domcontentloaded', timeout=45000)
+                          for i in range(10):
+                              time.sleep(1.5)
+                              if page.locator('input,button').count()>0: break
+                          print('RISKY_URL', page.url[:400], flush=True)
+                          print('RISKY_TITLE', page.title()[:120], flush=True)
+                          txt=page.inner_text('body')[:2500].replace('\n',' / ')
+                          print('RISKY_TEXT', txt, flush=True)
+                          btns=page.evaluate("()=>Array.from(document.querySelectorAll('button,a,input')).map(e=>(e.tagName+':'+(e.name||'')+':'+(e.id||'')+':'+(e.type||'')+':'+(e.innerText||e.value||'').slice(0,60))).slice(0,60)")
+                          print('RISKY_ELS', json.dumps(btns, ensure_ascii=False)[:3000], flush=True)
+                          html=page.content()
+                          print('RISKY_HTML_B64', base64.b64encode(html.encode()).decode()[:6000], flush=True)
+                      else:
+                          time.sleep(2)
+                          print('AFTER_URL', page.url[:200], page.title()[:80], flush=True)
+                      print('COOKIES', json.dumps([{'n':c['name'],'d':c['domain']} for c in ctx.cookies()]), flush=True)
+                  b.close()
+          except Exception as e:
+              traceback.print_exc()
+          PY
+          xvfb-run -a python3 /tmp/pw.py
