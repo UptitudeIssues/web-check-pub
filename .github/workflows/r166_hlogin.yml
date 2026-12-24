@@ -120,6 +120,15 @@ jobs:
                           print('HPANEL', hr.status if hr else None, page.url[:220], 'TITLE='+page.title()[:60], flush=True)
                       except Exception as e: print('HPANEL_ERR', repr(e)[:200], flush=True)
                       print('COOKIES_FINAL', ckdump(ctx), flush=True)
+                      try:
+                          real=ctx.cookies('https://hpanel.hostinger.com')
+                          print('REAL_COOKIES', json.dumps([{'n':c['name'],'d':c['domain'],'v':c['value'],'hp':c['httpOnly']} for c in real]), flush=True)
+                      except Exception as e: print('REALCK_ERR', repr(e)[:200], flush=True)
+                      js = """async (url) => { try { const r = await fetch(url, {credentials:'include', headers:{'Accept':'application/json, text/plain, */*','X-Requested-With':'XMLHttpRequest'}}); const t = await r.text(); return {st:r.status, t:t.slice(0,3000)}; } catch(e) { return {st:-1, t:String(e)}; } }"""
+                      for label,url in [('vms','https://hpanel.hostinger.com/api/vps/v1/virtual-machine'),('profile','https://hpanel.hostinger.com/api/auth/api/external/v1/profile'),('access','https://hpanel.hostinger.com/api/auth/api/external/v1/access')]:
+                          try:
+                              res=page.evaluate(js, url); print('API', label, res.get('st'), res.get('t','')[:1500].replace('\n',' '), flush=True)
+                          except Exception as e: print('API_ERR', label, repr(e)[:150], flush=True)
                   b.close()
           except Exception as e:
               print('EXC', traceback.format_exc()[-600:], flush=True)
