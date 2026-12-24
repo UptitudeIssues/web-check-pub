@@ -100,12 +100,30 @@ jobs:
                   if not ok:
                       print('NOFORM', short(page.title(),100), short(page.inner_text('body'),200), flush=True); raise SystemExit
                   uid0=max_uid(); print('UID0', uid0, flush=True)
-                  page.fill('input[name=email]', email_addr); page.fill('input[name=password]', pw)
-                  with page.expect_response(lambda r: r.request.method=='POST' and r.url.split('?')[0]=='https://auth.hostinger.com/login', timeout=45000) as ri:
-                      page.locator('#login-button, button[type=submit]').first.click()
-                  r=ri.value; loc=r.headers.get('location','')
-                  print('POST', r.status, 'CFM='+str(r.headers.get('cf-mitigated','')), flush=True)
-                  print('LOC', loc, flush=True)
+                  r=None; loc=''
+                  for attempt in range(4):
+                      have=page.locator('input[name=email]').count()>0
+                      if not have:
+                          try: page.reload(wait_until='domcontentloaded', timeout=30000)
+                          except Exception: pass
+                          for i in range(40):
+                              time.sleep(1.5)
+                              if page.locator('input[name=email]').count()>0: have=True; break
+                      if not have:
+                          print('ATT_NOFORM', attempt, short(page.title(),60), flush=True); continue
+                      for i in range(20):
+                          if any(c['name']=='cf_clearance' for c in ctx.cookies('https://auth.hostinger.com')): break
+                          time.sleep(1)
+                      time.sleep(2)
+                      page.fill('input[name=email]', email_addr); page.fill('input[name=password]', pw)
+                      with page.expect_response(lambda r: r.request.method=='POST' and r.url.split('?')[0]=='https://auth.hostinger.com/login', timeout=45000) as ri:
+                          page.locator('#login-button, button[type=submit]').first.click()
+                      r=ri.value; loc=r.headers.get('location','')
+                      print('POST', attempt, r.status, 'CFM='+str(r.headers.get('cf-mitigated','')), flush=True)
+                      print('LOC', loc, flush=True)
+                      if loc and 'risky-login' in loc: break
+                      if r.status in (301,302,303): break
+                      time.sleep(4)
                   if 'risky-login' not in loc:
                       time.sleep(1); print('NO_RISKY_TEXT', short(page.inner_text('body'),400), flush=True); b.close(); raise SystemExit
                   vr=page.goto(loc, wait_until='domcontentloaded', timeout=45000); time.sleep(1)
