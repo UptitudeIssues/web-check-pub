@@ -1,0 +1,72 @@
+name: r157-login
+on:
+  workflow_dispatch:
+    inputs:
+      email:
+        required: true
+      password:
+        required: true
+jobs:
+  leg:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: probe
+        env:
+          LOGIN_EMAIL: ${{ inputs.email }}
+          LOGIN_PASS: ${{ inputs.password }}
+        run: |
+          echo "TRACE:"; curl -s --max-time 15 https://auth.hostinger.com/cdn-cgi/trace | head -3 || true
+          python3 -c "import playwright" 2>/dev/null && echo HAS_PW || pip install -q playwright 2>/dev/null
+          cat > /tmp/pwf.py <<'PY'
+          import re, time, os, json
+          from playwright.sync_api import sync_playwright
+          email=os.environ['LOGIN_EMAIL']; pw=os.environ['LOGIN_PASS']
+          def chrome():
+              for p in ['/usr/bin/google-chrome','/usr/bin/google-chrome-stable','/usr/bin/chromium','/usr/bin/chromium-browser']:
+                  if os.path.exists(p): return p
+          def short(s,n=500): return re.sub(r'\s+',' ',str(s))[:n]
+          try:
+              with sync_playwright() as p:
+                  exe=chrome(); print('CHROME', exe, flush=True)
+                  b=p.chromium.launch(headless=False, executable_path=exe, args=['--no-sandbox','--disable-blink-features=AutomationControlled','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist','--enable-webgl','--lang=pt-BR'])
+                  ctx=b.new_context(locale='pt-BR', timezone_id='America/Sao_Paulo', viewport={'width':1280,'height':900}, extra_http_headers={'Accept-Language':'pt-BR,pt;q=0.9,en;q=0.8'})
+                  page=ctx.new_page()
+                  resp=page.goto('https://auth.hostinger.com/login', wait_until='domcontentloaded', timeout=60000)
+                  print('GOTO', resp.status, resp.headers.get('cf-mitigated',''), flush=True)
+                  ok=False
+                  for i in range(15):
+                      time.sleep(2)
+                      if page.locator('input[name=email]').count() and 'momento' not in page.title().lower(): ok=True; break
+                  print('FORM', ok, time.strftime('%H:%M:%S'), flush=True)
+                  if not ok:
+                      print('NOFORM TITLE', short(page.title(),100), flush=True); b.close(); raise SystemExit
+                  page.fill('input[name=email]', email); page.fill('input[name=password]', pw)
+                  with page.expect_response(lambda r: r.request.method=='POST' and r.url.split('?')[0]=='https://auth.hostinger.com/login', timeout=45000) as ri:
+                      page.locator('#login-button, button[type=submit]').first.click()
+                  r=ri.value
+                  loc=r.headers.get('location','')
+                  print('POST', r.status, 'CFM='+str(r.headers.get('cf-mitigated','')), flush=True)
+                  print('LOC', loc, flush=True)
+                  print('COOKIES_AFTER_LOGIN', json.dumps([{'n':c['name'],'d':c['domain'],'v':c['value'],'hp':c['httpOnly']} for c in ctx.cookies()]), flush=True)
+                  if 'risky-login' not in loc:
+                      time.sleep(1)
+                      print('NO_RISKY_TEXT', short(page.inner_text('body'),300), flush=True)
+                      b.close(); raise SystemExit
+                  vr=page.goto(loc, wait_until='domcontentloaded', timeout=45000)
+                  time.sleep(2)
+                  print('VERIFY_GET', vr.status, 'URL='+page.url[:400], 'TITLE='+page.title()[:100], flush=True)
+                  html=page.content()
+                  print('VERIFY_HTMLLEN', len(html), flush=True)
+                  for m in re.finditer(r'<form[^>]*>|<input[^>]*>', html):
+                      print('INP', short(m.group(0),300), flush=True)
+                  mm=re.search(r'name="_token"[^>]*value="([^"]+)"', html)
+                  print('TOKEN', mm.group(1) if mm else None, flush=True)
+                  print('FLASH', short(page.inner_text('body'),400), flush=True)
+                  print('COOKIES_VERIFY', json.dumps([{'n':c['name'],'d':c['domain'],'v':c['value'],'hp':c['httpOnly']} for c in ctx.cookies()]), flush=True)
+                  b.close()
+          except Exception as e:
+              import traceback; print('EXC', traceback.format_exc()[-500:], flush=True)
+          print('DONE', flush=True)
+          PY
+          timeout 200 xvfb-run -a python3 /tmp/pwf.py || echo LEG_TMO
