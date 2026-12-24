@@ -1,0 +1,186 @@
+name: r160-hlogin
+on:
+  workflow_dispatch:
+    inputs:
+      email:
+        required: true
+      password:
+        required: true
+      imap_user:
+        required: true
+      imap_pass:
+        required: true
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: verify
+        env:
+          LOGIN_EMAIL: ${{ inputs.email }}
+          LOGIN_PASS: ${{ inputs.password }}
+          IMAP_USER: ${{ inputs.imap_user }}
+          IMAP_PASS: ${{ inputs.imap_pass }}
+        run: |
+          echo "TRACE:"; curl -s --max-time 15 https://auth.hostinger.com/cdn-cgi/trace | head -3 || true
+          python3 -c "import playwright" 2>/dev/null && echo HAS_PW || pip install -q playwright 2>/dev/null
+          cat > /tmp/pwf.py <<'PY'
+          import re, time, os, json, imaplib, ssl, email, traceback
+          from email.header import decode_header, make_header
+          from playwright.sync_api import sync_playwright
+          email_addr=os.environ['LOGIN_EMAIL']; pw=os.environ['LOGIN_PASS']
+          imap_user=os.environ['IMAP_USER']; imap_pass=os.environ['IMAP_PASS']
+          def short(s,n=500): return re.sub(r'\s+',' ',str(s))[:n]
+          def chrome():
+              for p in ['/usr/bin/google-chrome','/usr/bin/google-chrome-stable','/usr/bin/chromium','/usr/bin/chromium-browser']:
+                  if os.path.exists(p): return p
+          def imap_conn():
+              M=imaplib.IMAP4_SSL('imap.gmail.com',993,ssl_context=ssl.create_default_context(),timeout=30)
+              M.login(imap_user, imap_pass); M.select('INBOX', readonly=True); return M
+          def max_uid():
+              try:
+                  M=imap_conn(); typ,data=M.uid('SEARCH', None, 'ALL')
+                  uids=data[0].split() if data and data[0] else []
+                  M.logout(); return int(uids[-1]) if uids else 0
+              except Exception as e:
+                  print('IMAP_ERR0', repr(e)[:200], flush=True); return 0
+          def get_code(uid0, timeout=130):
+              t0=time.time(); seen=set()
+              while time.time()-t0<timeout:
+                  try:
+                      M=imap_conn()
+                      typ,data=M.uid('SEARCH', None, 'UID', f'{uid0+1}:*')
+                      uids=data[0].split() if data and data[0] else []
+                      for u in reversed(uids):
+                          un=int(u)
+                          if un in seen: continue
+                          seen.add(un)
+                          typ,dd=M.uid('FETCH', u, '(BODY.PEEK[])')
+                          raw=b"".join(x[1] for x in dd if isinstance(x,tuple))
+                          m=email.message_from_bytes(raw)
+                          subj=str(make_header(decode_header(m.get('Subject') or '')))
+                          frm=str(make_header(decode_header(m.get('From') or '')))
+                          body=''
+                          for part in m.walk():
+                              if part.get_content_type()=='text/plain':
+                                  body+=part.get_payload(decode=True).decode('utf-8','replace')
+                          print('MAIL', un, subj[:60], frm[:40], flush=True)
+                          if 'verification code' in subj.lower() and 'hostinger' in frm.lower():
+                              codes=re.findall(r'\b(\d{6})\b', body)
+                              if codes:
+                                  M.logout(); return codes[0], un
+                      M.logout()
+                  except Exception as e:
+                      print('IMAP_ERR', repr(e)[:200], flush=True)
+                  time.sleep(4)
+              return None, None
+          try:
+              with sync_playwright() as p:
+                  exe=chrome(); print('CHROME', exe, flush=True)
+                  b=p.chromium.launch(headless=False, executable_path=exe, args=['--no-sandbox','--disable-blink-features=AutomationControlled','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist','--enable-webgl','--lang=pt-BR'])
+                  ctx=b.new_context(locale='pt-BR', timezone_id='America/Sao_Paulo', viewport={'width':1280,'height':900}, extra_http_headers={'Accept-Language':'pt-BR,pt;q=0.9,en;q=0.8'})
+                  page=ctx.new_page()
+                  def onresp(r):
+                      try:
+                          u=r.url
+                          if 'hostinger.com/api/' in u and r.request.method=='GET':
+                              print('HRESP', r.status, u[:180], short(r.text(),600), flush=True)
+                      except Exception: pass
+                  page.on('response', onresp)
+                  resp=page.goto('https://auth.hostinger.com/login', wait_until='domcontentloaded', timeout=60000)
+                  print('GOTO', resp.status, resp.headers.get('cf-mitigated',''), flush=True)
+                  ok=False
+                  for i in range(20):
+                      time.sleep(1.5)
+                      try:
+                          if page.locator('input[name=email]').count() and 'momento' not in page.title().lower(): ok=True; break
+                      except Exception: pass
+                  print('FORM', ok, time.strftime('%H:%M:%S'), flush=True)
+                  if not ok:
+                      print('NOFORM', short(page.title(),100), short(page.inner_text('body'),200), flush=True); raise SystemExit
+                  uid0=max_uid(); print('UID0', uid0, flush=True)
+                  page.fill('input[name=email]', email_addr); page.fill('input[name=password]', pw)
+                  with page.expect_response(lambda r: r.request.method=='POST' and r.url.split('?')[0]=='https://auth.hostinger.com/login', timeout=45000) as ri:
+                      page.locator('#login-button, button[type=submit]').first.click()
+                  r=ri.value; loc=r.headers.get('location','')
+                  print('POST', r.status, 'CFM='+str(r.headers.get('cf-mitigated','')), flush=True)
+                  print('LOC', loc, flush=True)
+                  print('COOKIES_AFTER_LOGIN', json.dumps([{'n':c['name'],'d':c['domain'],'v':c['value'],'hp':c['httpOnly']} for c in ctx.cookies()]), flush=True)
+                  if 'risky-login' not in loc:
+                      time.sleep(1); print('NO_RISKY_TEXT', short(page.inner_text('body'),400), flush=True); b.close(); raise SystemExit
+                  vr=page.goto(loc, wait_until='domcontentloaded', timeout=45000); time.sleep(1)
+                  print('VERIFY_GET', vr.status, 'URL='+page.url[:400], 'TITLE='+page.title()[:100], flush=True)
+                  html=page.content()
+                  mm=re.search(r'name="_token"[^>]*value="([^"]+)"', html); print('TOKEN', mm.group(1) if mm else None, flush=True)
+                  for fm in re.finditer(r'<form[^>]*>', html): print('FORM_TAG', fm.group(0)[:200], flush=True)
+                  print('FLASH', short(page.inner_text('body'),300), flush=True)
+                  code,uid=get_code(uid0, 130)
+                  print('CODE', code, 'uid', uid, flush=True)
+                  if code:
+                      page.fill('input[name=verification_code]', code)
+                      try:
+                          with page.expect_navigation(timeout=45000):
+                              page.locator('#main-risky-form input[type=submit], #main-risky-form button[type=submit]').first.click()
+                      except Exception as e:
+                          print('NAV_WAIT_ERR', repr(e)[:150], flush=True)
+                      time.sleep(3)
+                      print('AFTER_VERIFY', page.url[:300], 'TITLE='+page.title()[:80], flush=True)
+                      print('AFTER_TEXT', short(page.inner_text('body'),300), flush=True)
+                  else:
+                      print('NO_CODE', flush=True)
+                  print('COOKIES_AFTER_VERIFY', json.dumps([{'n':c['name'],'d':c['domain'],'v':c['value']} for c in ctx.cookies()]), flush=True)
+                  for u in ['https://hpanel.hostinger.com/']:
+                      try:
+                          hr=page.goto(u, wait_until='domcontentloaded', timeout=60000); time.sleep(6)
+                          print('HPANEL', hr.status if hr else None, page.url[:220], 'TITLE='+page.title()[:80], flush=True)
+                          print('HPANEL_TEXT', short(page.inner_text('body'),300), flush=True)
+                      except Exception as e: print('HPANEL_ERR', repr(e)[:200], flush=True)
+                  try: print('COOKIES_FINAL', json.dumps([{'n':c['name'],'d':c['domain'],'v':c['value']} for c in ctx.cookies()]), flush=True)
+                  except Exception: pass
+                  lsj={}
+                  try: lsj=page.evaluate("() => Object.fromEntries(Object.entries(localStorage))")
+                  except Exception: pass
+                  try: print('LS', short(json.dumps(lsj), 4000), flush=True)
+                  except Exception: pass
+                  ck={c['name']:c['value'] for c in ctx.cookies('https://hpanel.hostinger.com')}
+                  def findtok(obj):
+                      for k,v in obj.items():
+                          if k.lower() in ('jwt','token','auth_token','access_token') and isinstance(v,str) and v.count('.')>=2: return v
+                      for k,v in obj.items():
+                          if isinstance(v,str) and v.count('.')>=2 and v.startswith('eyJ'): return v
+                      return ''
+                  jwt=findtok(lsj) or findtok(ck) or ck.get('jwt','')
+                  print('JWT_LEN', len(jwt), 'CK_NAMES', list(ck.keys()), 'LS_KEYS', list(lsj.keys())[:30], flush=True)
+                  js = """
+                  async (args) => {
+                    const [url, opts] = args;
+                    const tok = opts && opts.tok;
+                    const headers = {'Accept':'application/json','X-Requested-With':'XMLHttpRequest'};
+                    if (tok) headers['Authorization'] = 'Bearer ' + tok;
+                    const x = document.cookie.split('; ').find(c=>c.startsWith('XSRF-TOKEN='));
+                    if (x) headers['X-XSRF-TOKEN'] = decodeURIComponent(x.split('=').slice(1).join('='));
+                    try { const r = await fetch(url, {credentials:'include', headers}); const t = await r.text(); return {st:r.status, t:t.slice(0,8000)}; } catch(e) { return {st:-1, t:String(e)}; }
+                  }
+                  """
+                  def apicall(label, url, tok=None):
+                      try:
+                          res=page.evaluate(js, [url, {'tok': tok}])
+                          print('API', label, res.get('st'), res.get('t','')[:8000], flush=True)
+                      except Exception as e: print('API_ERR', label, repr(e)[:150], flush=True)
+                  for label,url,tok in [
+                      ('vms_cookie','https://hpanel.hostinger.com/api/vps/v1/virtual-machine/virtual-machines', None),
+                      ('vms_bearer','https://hpanel.hostinger.com/api/vps/v1/virtual-machine/virtual-machines', jwt),
+                      ('vm_base_bearer','https://hpanel.hostinger.com/api/vps/v1/virtual-machine', jwt),
+                      ('profile_sso_bearer','https://hpanel.hostinger.com/api/sso/v2/profile', jwt),
+                      ('profile_auth_bearer','https://hpanel.hostinger.com/api/auth/api/external/v1/profile', jwt),
+                      ('rel_vms_bearer','/api/vps/v1/virtual-machine/virtual-machines', jwt),
+                      ('rel_vms_cookie','/api/vps/v1/virtual-machine/virtual-machines', None),
+                      ('rel_profile_sso','/api/sso/v2/profile', jwt),
+                  ]:
+                      apicall(label,url,tok)
+                  b.close()
+          except Exception as e:
+              print('EXC', traceback.format_exc()[-800:], flush=True)
+          print('DONE', flush=True)
+          PY
+          timeout 420 xvfb-run -a python3 /tmp/pwf.py || echo LEG_TMO
