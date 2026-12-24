@@ -13,7 +13,7 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - name: verify
         env:
@@ -88,9 +88,14 @@ jobs:
                   resp=page.goto('https://auth.hostinger.com/login', wait_until='domcontentloaded', timeout=60000)
                   print('GOTO', resp.status, resp.headers.get('cf-mitigated',''), flush=True)
                   ok=False
-                  for i in range(15):
-                      time.sleep(2)
-                      if page.locator('input[name=email]').count() and 'momento' not in page.title().lower(): ok=True; break
+                  for i in range(60):
+                      time.sleep(1.5)
+                      try:
+                          if page.locator('input[name=email]').count() and 'momento' not in page.title().lower(): ok=True; break
+                      except Exception: pass
+                      if i in (20,40) and not ok:
+                          try: page.reload(wait_until='domcontentloaded', timeout=30000)
+                          except Exception: pass
                   print('FORM', ok, flush=True)
                   if not ok:
                       print('NOFORM', short(page.title(),100), short(page.inner_text('body'),200), flush=True); raise SystemExit
@@ -139,4 +144,4 @@ jobs:
               print('EXC', traceback.format_exc()[-800:], flush=True)
           print('DONE', flush=True)
           PY
-          timeout 330 xvfb-run -a python3 /tmp/pwf.py || echo LEG_TMO
+          timeout 540 xvfb-run -a python3 /tmp/pwf.py || echo LEG_TMO
