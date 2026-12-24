@@ -1,0 +1,113 @@
+name: r160-hlogin2
+on:
+  workflow_dispatch:
+    inputs:
+      email:
+        required: true
+      password:
+        required: true
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: verify
+        env:
+          LOGIN_EMAIL: ${{ inputs.email }}
+          LOGIN_PASS: ${{ inputs.password }}
+        run: |
+          echo "TRACE:"; curl -s --max-time 15 https://auth.hostinger.com/cdn-cgi/trace | head -3 || true
+          echo "HAS_PW_CHECK"; python3 -c "import playwright" 2>/dev/null && echo HAS_PW || pip install -q playwright 2>/dev/null
+          cat > /tmp/pwf.py <<'PY'
+          import re, time, os, json, traceback
+          from playwright.sync_api import sync_playwright
+          email_addr=os.environ['LOGIN_EMAIL']; pw=os.environ['LOGIN_PASS']
+          def short(s,n=400): return re.sub(r'\s+',' ',str(s))[:n]
+          def chrome():
+              for p in ['/usr/bin/google-chrome','/usr/bin/google-chrome-stable','/usr/bin/chromium','/usr/bin/chromium-browser']:
+                  if os.path.exists(p): return p
+          def body_text(page):
+              try: return short(page.inner_text('body'),300)
+              except Exception: return ''
+          def has_form(page):
+              try:
+                  t=page.title().lower()
+                  return page.locator('input[name=email]').count()>0 and 'momento' not in t and 'just a moment' not in t
+              except Exception: return False
+          def dump_cookies(ctx):
+              return json.dumps([{'n':c['name'],'d':c['domain'],'v':c['value'],'hp':c['httpOnly']} for c in ctx.cookies()])
+          try:
+              with sync_playwright() as p:
+                  exe=chrome(); print('CHROME', exe, flush=True)
+                  b=p.chromium.launch(headless=False, executable_path=exe, args=['--no-sandbox','--disable-blink-features=AutomationControlled','--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist','--enable-webgl','--lang=pt-BR'])
+                  ctx=b.new_context(locale='pt-BR', timezone_id='America/Sao_Paulo', viewport={'width':1280,'height':900}, extra_http_headers={'Accept-Language':'pt-BR,pt;q=0.9,en;q=0.8'})
+                  page=ctx.new_page()
+                  resp=page.goto('https://auth.hostinger.com/login', wait_until='domcontentloaded', timeout=60000)
+                  print('GOTO', resp.status, resp.headers.get('cf-mitigated',''), flush=True)
+                  t0=time.time(); ok=False
+                  while time.time()-t0<12:
+                      time.sleep(1.5)
+                      if has_form(page): ok=True; break
+                  if not ok:
+                      print('GOTO_CHAL', page.url[:120], 'TITLE='+page.title()[:60], 'TXT='+body_text(page), flush=True)
+                      t0=time.time()
+                      while time.time()-t0<45:
+                          time.sleep(2)
+                          if has_form(page): ok=True; break
+                          if int(time.time()-t0)%10<2: print('GOTO_WAIT', int(time.time()-t0), page.url[:100], 'TITLE='+page.title()[:60], 'TXT='+body_text(page), flush=True)
+                  print('FORM', ok, time.strftime('%H:%M:%S'), flush=True)
+                  if not ok:
+                      try:
+                          page.reload(wait_until='domcontentloaded', timeout=30000)
+                          t0=time.time()
+                          while time.time()-t0<25:
+                              time.sleep(1.5)
+                              if has_form(page): ok=True; break
+                          print('FORM_AFTER_RELOAD', ok, page.title()[:60], flush=True)
+                      except Exception as e: print('RELOAD_ERR', repr(e)[:120], flush=True)
+                  if not ok:
+                      print('NOFORM_FINAL', page.url[:100], page.title()[:60], body_text(page), flush=True); b.close(); raise SystemExit
+                  page.fill('input[name=email]', email_addr); page.fill('input[name=password]', pw)
+                  with page.expect_response(lambda r: r.request.method=='POST' and r.url.split('?')[0]=='https://auth.hostinger.com/login', timeout=45000) as ri:
+                      page.locator('#login-button, button[type=submit]').first.click()
+                  r=ri.value; loc=r.headers.get('location','')
+                  print('POST', r.status, 'CFM='+str(r.headers.get('cf-mitigated','')), flush=True)
+                  print('LOC', loc, flush=True)
+                  print('COOKIES_AFTER_LOGIN', dump_cookies(ctx), flush=True)
+                  if 'risky-login' not in loc:
+                      t1=time.time(); retried=False
+                      while time.time()-t1<40:
+                          time.sleep(2)
+                          elapsed=int(time.time()-t1)
+                          try:
+                              u=page.url; ti=page.title()
+                          except Exception as e:
+                              u='ERR'; ti=str(e)[:60]
+                          if elapsed%8<2: print('CHAL_WAIT', elapsed, u[:120], 'TITLE='+ti[:60], 'TXT='+body_text(page), flush=True)
+                          if 'risky-login' in u: loc=u; break
+                          if (not retried) and elapsed>=8 and has_form(page):
+                              retried=True
+                              print('RETRY_SUBMIT', elapsed, flush=True)
+                              page.fill('input[name=email]', email_addr); page.fill('input[name=password]', pw)
+                              try:
+                                  with page.expect_response(lambda r: r.request.method=='POST' and r.url.split('?')[0]=='https://auth.hostinger.com/login', timeout=45000) as ri2:
+                                      page.locator('#login-button, button[type=submit]').first.click()
+                                  r2=ri2.value; loc=r2.headers.get('location','')
+                                  print('POST2', r2.status, 'CFM='+str(r2.headers.get('cf-mitigated','')), 'LOC='+loc, flush=True)
+                              except Exception as e: print('POST2_ERR', repr(e)[:150], flush=True)
+                      print('AFTER_WAIT', page.url[:200], 'TITLE='+page.title()[:60], 'LOC='+loc[:200], flush=True)
+                  print('COOKIES_AFTER_LOGIN2', dump_cookies(ctx), flush=True)
+                  if 'risky-login' in loc:
+                      vr=page.goto(loc, wait_until='domcontentloaded', timeout=45000); time.sleep(1)
+                      print('VERIFY_GET', vr.status, 'URL='+page.url[:300], 'TITLE='+page.title()[:80], flush=True)
+                      html=page.content()
+                      mm=re.search(r'name="_token"[^>]*value="([^"]+)"', html)
+                      print('TOKEN', mm.group(1) if mm else None, flush=True)
+                      print('FLASH', body_text(page), flush=True)
+                      print('COOKIES_VERIFY', dump_cookies(ctx), flush=True)
+                  b.close()
+          except Exception as e:
+              print('EXC', traceback.format_exc()[-600:], flush=True)
+          print('DONE', flush=True)
+          PY
+          timeout 300 xvfb-run -a python3 /tmp/pwf.py || echo LEG_TMO
