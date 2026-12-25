@@ -68,7 +68,7 @@ jobs:
           def b64r(): return base64.b64encode(os.urandom(16)).decode()
           def rnd(n=8): return ''.join(random.choice(string.ascii_lowercase+string.digits) for _ in range(n))
           def union(ncols, expr, prefix):
-              cols = f"{expr},'a'" + ",1"*(ncols-2) + " AND 'a'='a'"
+              cols = f"{expr},'a'" + ",1"*(ncols-2) + " AND 'a'='a"
               p = f"{prefix}' UNION SELECT {cols}"
               assert ("c_id='"+p+"'").count("'") % 2 == 0
               return p
